@@ -69,6 +69,11 @@ const tools = [
     input_schema: { type: 'object', properties: { topic: { type: 'string' }, content: { type: 'string' }, confirmation: { type: 'boolean' } }, required: ['topic', 'content', 'confirmation'] },
   },
   {
+    name: 'contar_pacientes',
+    description: 'Cuenta todas las fichas de pacientes visibles del profesional autenticado, sin incluir archivadas. Usala para responder cuántos pacientes tiene registrados; no enumera pacientes ni consulta otras cuentas.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
     name: 'buscar_pacientes',
     description: 'Busca pacientes del profesional autenticado por nombre, apellido o DNI. No devuelve historias clínicas completas.',
     input_schema: {
@@ -203,7 +208,7 @@ const tools = [
 
 const sharedChatTools = new Set(['listar_estudios_compartidos', 'leer_estudio_compartido', 'consultar_monitoreo_compartido'])
 const readOnlyChatTools = new Set([
-  ...sharedChatTools, 'buscar_pacientes', 'consultar_historia_paciente', 'preparar_borrador_evolucion',
+  ...sharedChatTools, 'contar_pacientes', 'buscar_pacientes', 'consultar_historia_paciente', 'preparar_borrador_evolucion',
   'buscar_turnos', 'consultar_calendario_ocupacion', 'consultar_turnera_publica', 'obtener_link_pago_profesional',
   'buscar_memorias_sofia', 'buscar_vademecum', 'consultar_balance_pagos',
 ])
@@ -509,6 +514,28 @@ async function runTool(name: string, input: Record<string, unknown>, admin: Retu
     const nextMemories = [...memories.filter((memory) => normalizeSearch(memory.topic) !== normalizeSearch(topic)), nextMemory].slice(-50)
     const { error } = await admin.from('user_workspaces').upsert({ user_id: professionalId, profile_json: { ...profile, sofiaMemory: nextMemories } }, { onConflict: 'user_id' })
     return error ? { success: false, message: error.message } : { success: true, message: `Recordaré el tema "${topic}".` }
+  }
+
+  if (name === 'contar_pacientes') {
+    const { data: workspace, error } = await admin.from('user_workspaces')
+      .select('patients_json').eq('user_id', professionalId).maybeSingle()
+    if (error) throw new Error('No se pudo consultar la lista de pacientes.')
+    if (!workspace) return { success: true, count: 0, scope: 'fichas visibles, sin pacientes archivados' }
+    if (!Array.isArray(workspace.patients_json)) throw new Error('La lista de pacientes no está disponible.')
+    const hiddenIds = new Set<string>()
+    const pageSize = 1000
+    for (let offset = 0; ; offset += pageSize) {
+      const { data: archives, error: archiveError } = await admin.from('dental_patient_archives')
+        .select('patient_id').eq('professional_id', professionalId).neq('state', 'active')
+        .order('patient_id').range(offset, offset + pageSize - 1)
+      if (archiveError || !archives) throw new Error('No se pudo consultar el archivo de pacientes.')
+      for (const archive of archives) hiddenIds.add(archive.patient_id)
+      if (archives.length < pageSize) break
+    }
+    const count = workspace.patients_json.filter((patient: unknown) =>
+      patient && typeof patient === 'object' && !Array.isArray(patient)
+      && !hiddenIds.has((patient as { id?: string }).id ?? '')).length
+    return { success: true, count, scope: 'fichas visibles, sin pacientes archivados' }
   }
 
   if (name === 'buscar_pacientes') {

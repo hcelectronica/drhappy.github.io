@@ -10,6 +10,8 @@ Web app base en React + TypeScript para:
 
 ## Ficha clínica y seguimiento
 
+Sofía puede contar las fichas de pacientes visibles del profesional autenticado mediante `contar_pacientes`. No incluye archivados, no consulta otras cuentas y envía al modelo únicamente el total, no un listado.
+
 ### Mi Carpeta de Salud: búsqueda de profesionales y cobertura
 
 En **Compartir con mi médico → Mi médico usa Dr Happy**, la búsqueda muestra sugerencias desde dos letras, con una espera breve al escribir. Admite fragmentos de nombre/apellido en cualquier orden, mayúsculas y tildes; conserva también la búsqueda por email o enlace de registro. Devuelve hasta diez profesionales activos con nombre y especialidad, sin exponer emails u otros datos del directorio. Si hay más coincidencias, pide precisar el texto. Requiere sesión de paciente; el RPC SQL solo admite `service_role`. Buscar y seleccionar **no concede acceso**: el paciente elige el profesional y confirma **Compartir** con los mismos permisos de estudios, presión y glucosa existentes.

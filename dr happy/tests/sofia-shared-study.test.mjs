@@ -17,7 +17,7 @@ function fixture() {
   const state = {
     session: true, medical: true, archived: false, revoked: false, active: true, deleted: false, fail: '', downloadFail: false,
     patient: { id: 'chart-one', ownerUserId: 'doctor-one', dni: '12.345.678', nombre: 'María', apellido: 'López' },
-    extraPatients: [], chatPlan: [], pressure: [], glucose: [], treatment: null,
+    extraPatients: [], extraArchives: [], chatPlan: [], pressure: [], glucose: [], treatment: null,
     share: { id: shareId, patient_id: accountId, professional_id: 'doctor-one', kind: 'doctor', all_documents: false, document_ids: [documentId], expires_at: null, include_pressure: false, include_glucose: false },
     account: { id: accountId, dni: '12345678' },
     document: { id: documentId, patient_id: accountId, title: 'Synthetic study', study_date: '2026-10-01',
@@ -29,11 +29,12 @@ function fixture() {
   let handler
   const admin = {
     from(table) {
-      const filters = []; let operation = 'select', values, single = false
+      const filters = []; let operation = 'select', values, single = false, rangeStart = 0, rangeEnd = Infinity
       const q = {
         select() { return q }, maybeSingle() { single = true; return q }, single() { single = true; return q },
         eq(key, value) { filters.push([key, value]); return q }, neq() { return q },
         is() { return q }, in() { return q }, order() { return q }, limit() { return q },
+        range(start, end) { rangeStart = start; rangeEnd = end; return q },
         insert(value) { operation = 'insert'; values = value; return q },
         update(value) { operation = 'update'; values = value; return q },
         delete() { operation = 'delete'; return q },
@@ -45,7 +46,7 @@ function fixture() {
           if (table === 'patient_access_log' && operation === 'insert') logs.push(values)
           let data = table === 'professionals' ? { id: 'doctor-one', active: true, is_admin: true }
             : table === 'user_workspaces' ? { patients_json: [state.patient, ...state.extraPatients] }
-              : table === 'dental_patient_archives' ? (state.archived ? [{ patient_id: state.patient.id }] : [])
+              : table === 'dental_patient_archives' ? [...(state.archived ? [{ patient_id: state.patient.id }] : []), ...state.extraArchives].slice(rangeStart, rangeEnd + 1)
                 : table === 'patient_shares' ? (!state.revoked && filters.every(([key,value]) => state.share[key] === value) ? single ? state.share : [state.share] : single ? null : [])
                   : table === 'patient_accounts' ? state.active && filters.every(([key,value]) => key === 'active' || state.account[key] === value) ? single ? state.account : [state.account] : single ? null : []
                     : table === 'patient_documents' ? (!state.deleted && filters.every(([key,value]) => ['status'].includes(key) || state.document[key] === value) ? single ? state.document : [state.document] : single ? null : [])
@@ -122,6 +123,35 @@ test('image is sent as an image, never as a PDF or external URL',async()=>{
 const toolCall = (name, input, id = name) => ({ type: 'tool_use', id, name, input })
 const answer = text => [{ type: 'text', text }]
 const chatFields = { mode: undefined, sharedStudy: undefined, messages: [{ role: 'user', content: 'Leé el laboratorio compartido de María López y prepará un borrador.' }] }
+test('patient count uses only the signed-in workspace, excludes all archived pages and sends only a count',async()=>{
+  const h=fixture()
+  h.state.extraPatients = [{ id:'two', nombre:'Private fixture' }, { id:'three' }]
+  h.state.extraArchives = Array.from({length:1001},(_,i)=>({patient_id:i===1000?'two':`other-${i}`}))
+  h.state.chatPlan = [[toolCall('contar_pacientes',{})],answer('Tenés 2 pacientes visibles.') ]
+  const r=await h.call({ ...chatFields, professionalId:'forged', messages:[{role:'user',content:'Cuántos pacientes tengo?'}] })
+  assert.equal(r.status,200)
+  const toolRequest=h.sent[0]
+  assert.ok(toolRequest.tools.some(tool=>tool.name==='contar_pacientes'))
+  const results=h.sent[1].messages.at(-1).content
+  assert.equal(JSON.parse(results[0].content).count,2)
+  assert.ok(!JSON.stringify(results).includes('Private fixture'))
+  assert.ok(h.queries.filter(q=>['user_workspaces','dental_patient_archives'].includes(q.table)).every(q=>q.filters.some(([k,v])=>['user_id','professional_id'].includes(k)&&v==='doctor-one')))
+  assert.equal(h.queries.filter(q=>q.table==='dental_patient_archives').length,2)
+})
+test('patient count reports database failures instead of returning zero',async()=>{
+  for (const table of ['user_workspaces','dental_patient_archives']) {
+    const h=fixture(); h.state.fail=table
+    await assert.rejects(h.context.runTool('contar_pacientes',{},h.admin,'doctor-one','',''))
+  }
+})
+test('patient count includes no archived patients and requires an authenticated chat session',async()=>{
+  const h=fixture(); h.state.archived=true
+  assert.equal((await h.context.runTool('contar_pacientes',{},h.admin,'doctor-one','','')).count,0)
+  h.state.session=false
+  const r=await h.call({ ...chatFields, professionalId:'doctor-one', messages:[{role:'user',content:'Cuántos pacientes tengo?'}] })
+  assert.equal(r.status,401)
+  assert.equal(h.state.providers,0)
+})
 test('general chat lists then reads a shared PDF in isolation, keeps provenance and charges one consultation',async()=>{
   const h=fixture()
   h.state.chatPlan = [
