@@ -12,6 +12,8 @@ Web app base en React + TypeScript para:
 
 Sofía puede contar las fichas de pacientes visibles del profesional autenticado mediante `contar_pacientes`. No incluye archivados, no consulta otras cuentas y envía al modelo únicamente el total, no un listado.
 
+Al responder, el chat permanece abierto mientras se actualizan los datos del consultorio en segundo plano. La actualización comprueba la sesión y los guardados pendientes; conserva una ficha que se esté editando y avisa si necesita revisarse. El historial de mensajes se desplaza dentro del chat para mantener visibles los controles.
+
 Sofía también prepara Excel de padrón (nombre, apellido, DNI, nacimiento, teléfono, email, obra social y afiliado) o estadísticas mensuales de evoluciones. El profesional revisa el alcance y descarga el archivo; por defecto excluye archivados, que se incluyen solo a pedido. Los datos se consultan mediante una acción autenticada de solo lectura y el archivo se construye en el navegador; el padrón no se envía al modelo ni se guarda en la app. El archivo descargado queda bajo responsabilidad del profesional. Las estadísticas cuentan evoluciones registradas, excluyen IDs `initial-` de primera carga y muestran pacientes distintos y evoluciones totales, también por mes; no equivalen necesariamente a atenciones presenciales. Fechas inclusivas en hora de Buenos Aires; las fechas ausentes o inválidas se informan aparte, sin filtro de período. Otros campos, filtros y clases de informes todavía no están disponibles.
 
 ### Mi Carpeta de Salud: búsqueda de profesionales y cobertura

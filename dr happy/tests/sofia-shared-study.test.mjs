@@ -303,10 +303,10 @@ test('ordinary chat keeps existing agenda/admin tools available when no folder i
   assert.ok(h.sent[0].tools.some(tool=>tool.name==='registrar_pago_balance'))
   assert.equal(h.state.downloads,0)
 })
-test('chat sends selected-patient context and avoids workspace reloads that would erase unsaved clinical drafts on read-only replies',async()=>{
+test('chat keeps selected-patient context and refreshes in background only when needed',async()=>{
   const app=await readFile(new URL('../src/App.tsx',import.meta.url),'utf8')
   const start=app.indexOf('  async function handleAskSofia()')
-  const source=app.slice(start,app.indexOf('  async function handleConfirmSofiaAction()',start))
+  const source=app.slice(start,app.indexOf('  async function refreshWorkspaceAfterSofia(',start))
   for(const readOnly of [true,false]){
     let reloads=0,request
     const context=vm.createContext({
@@ -317,13 +317,32 @@ test('chat sends selected-patient context and avoids workspace reloads that woul
       selectedPatient:{id:'chart-one',nombre:'María',apellido:'López'},
       setSofiaMessages:()=>{},setSofiaDraft:()=>{},setSofiaAttachment:()=>{},setSofiaBusy:()=>{},setSofiaPendingConfirmation:()=>{},
       askSofia:async params=>{request=params;return {success:true,reply:'Borrador',readOnly}},
-      loadWorkspaceForUser:()=>{reloads++},
+      refreshWorkspaceAfterSofia:()=>{reloads++},
     })
     vm.runInContext(ts.transpile(source,{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}),context)
     await vm.runInContext('handleAskSofia()',context)
     assert.ok(request.context.includes('chart-one'));assert.ok(request.context.includes('María'))
     assert.equal(reloads,readOnly?0:1)
   }
+})
+test('a same-account session refresh releases the thinking state without showing a stale response',async()=>{
+  const app=await readFile(new URL('../src/App.tsx',import.meta.url),'utf8')
+  const start=app.indexOf('  async function handleAskSofia()')
+  const source=app.slice(start,app.indexOf('  async function refreshWorkspaceAfterSofia(',start))
+  const generation={current:1}, busy=[], messages=[]
+  const context=vm.createContext({
+    sofiaDraft:'Hola',sofiaBusy:false,sofiaAttachment:null,sofiaMessages:[],profile:{},activeUser:{id:'doctor-one'},
+    activeUserId:'doctor-one',sessionGenerationRef:generation,SESSION_USER_KEY:'user',SESSION_TOKEN_KEY:'token',
+    localStorage:{getItem:()=> 'doctor-one'},sessionStorage:{getItem:()=>null},selectedPatient:null,
+    setSofiaMessages:value=>messages.push(value),setSofiaDraft:()=>{},setSofiaAttachment:()=>{},setSofiaReport:()=>{},
+    setSofiaBusy:value=>busy.push(value),setSofiaPendingConfirmation:()=>{},refreshWorkspaceAfterSofia:()=>{throw new Error('unexpected refresh')},
+    askSofia:async()=>{generation.current++;return {success:true,reply:'old response'}},
+  })
+  vm.runInContext(ts.transpile(source,{target:ts.ScriptTarget.ES2022}),context)
+  await vm.runInContext('handleAskSofia()',context)
+  assert.deepEqual(busy,[true,false])
+  const reply=messages.at(-1)([])[0].content
+  assert.match(reply,/sesión se actualizó/); assert.ok(!reply.includes('old response'))
 })
 test('permission recheck costs no consultation, does not download, and cannot execute a confirmation',async()=>{
   const h=fixture()

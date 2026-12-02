@@ -2936,6 +2936,10 @@ function App() {
   const [sofiaReport, setSofiaReport] = useState<{ ownerId: string; spec: SofiaReportSpec } | null>(null)
   const [sofiaReportBusy, setSofiaReportBusy] = useState(false)
   const [sofiaMessages, setSofiaMessages] = useState<AssistantMessage[]>([])
+  const sofiaMessagesRef = useRef<HTMLDivElement>(null)
+  const sofiaRefreshRequestRef = useRef(0)
+  const sofiaWorkspaceRef = useRef({ patients, availablePatients, appointments, treatmentLedger, selectedPatientId, patientFormUnlocked, dentalDirty })
+  sofiaWorkspaceRef.current = { patients, availablePatients, appointments, treatmentLedger, selectedPatientId, patientFormUnlocked, dentalDirty }
 
   useEffect(() => {
     setSofiaMessages([{ role: 'assistant', content: 'Hola. Soy Sofía, tu secretaria clínica. Puedo consultar tus pacientes, su historia y los estudios, la presión o la glucosa que te hayan compartido. Indicame nombre o DNI y qué necesitás revisar. Los borradores clínicos los revisás y guardás vos.' }])
@@ -2946,6 +2950,14 @@ function App() {
     setSofiaBusy(false)
     setSofiaReportBusy(false)
   }, [activeUserId])
+
+  useEffect(() => {
+    const container = sofiaMessagesRef.current
+    const last = container?.lastElementChild
+    if (sofiaOpen && container && last) {
+      container.scrollTop += last.getBoundingClientRect().top - container.getBoundingClientRect().top
+    }
+  }, [sofiaOpen, sofiaMessages, sofiaBusy, sofiaPendingConfirmation, sofiaReport])
 
   function stopSofiaDictation(): void {
     sofiaRecognitionRef.current?.stop()
@@ -3022,18 +3034,93 @@ function App() {
       ].join('\n'),
     })
     if (generation !== sessionGenerationRef.current || localStorage.getItem(SESSION_USER_KEY) !== reportOwner
-      || sessionStorage.getItem(SESSION_TOKEN_KEY) !== token) return
+      || sessionStorage.getItem(SESSION_TOKEN_KEY) !== token) {
+      if (reportOwner && localStorage.getItem(SESSION_USER_KEY) === reportOwner && sessionStorage.getItem(SESSION_TOKEN_KEY) === token) {
+        setSofiaMessages((current) => [...current, { role: 'assistant', content: 'La sesión se actualizó durante la consulta. Antes de repetir una acción, revisá si ya se realizó.' }])
+        setSofiaBusy(false)
+      }
+      return
+    }
     setSofiaMessages((current) => [...current, {
       role: 'assistant',
       content: result.success ? result.reply || 'No recibí una respuesta.' : (result.message || 'No pude responder en este momento.'),
     }])
     setSofiaPendingConfirmation(result.success ? result.pendingConfirmation || null : null)
     if (result.success && result.report && reportOwner) setSofiaReport({ ownerId: reportOwner, spec: result.report })
-    if (result.success && activeUser && !result.readOnly) {
-      void loadWorkspaceForUser(activeUser)
+    if (result.success && reportOwner && !result.readOnly) {
+      void refreshWorkspaceAfterSofia(reportOwner, generation, token)
     }
-
     setSofiaBusy(false)
+  }
+
+  async function refreshWorkspaceAfterSofia(userId: string, generation: number, token: string | null): Promise<void> {
+    const requestId = ++sofiaRefreshRequestRef.current
+    const sameSession = () => generation === sessionGenerationRef.current
+      && localStorage.getItem(SESSION_USER_KEY) === userId && sessionStorage.getItem(SESSION_TOKEN_KEY) === token
+      && sofiaRefreshRequestRef.current === requestId
+    try {
+      const pendingSave = workspaceSaveQueueRef.current
+      await pendingSave
+      if (!sameSession()) return
+      if (pendingSave !== workspaceSaveQueueRef.current || workspaceSaveFailedRef.current) {
+        throw new Error('Hay cambios locales pendientes. Guardalos antes de actualizar la información de Sofía.')
+      }
+      const before = sofiaWorkspaceRef.current
+      const result = await loadWorkspaceData()
+      if (!sameSession()) return
+      if (pendingSave !== workspaceSaveQueueRef.current || workspaceSaveFailedRef.current) {
+        throw new Error('La información cambió durante la actualización. Antes de repetir una acción, verificá si ya se realizó.')
+      }
+      if (!result.success) throw new Error(result.message || 'No se pudo actualizar la información de Sofía.')
+      const identity = result.professional as RemoteProfessionalRow | undefined
+      const workspace = result.workspace as RemoteWorkspaceRow | null
+      if (identity?.id !== userId || workspace?.user_id !== userId) throw new Error('No se pudo validar la cuenta al actualizar los datos.')
+      if (!Array.isArray(workspace.patients_json) || !Array.isArray(workspace.appointments_json)
+        || !Array.isArray(workspace.treatment_ledger_json)) throw new Error('Los datos recibidos para actualizar el consultorio no son válidos.')
+      const current = sofiaWorkspaceRef.current
+      if (current.patients !== before.patients || current.availablePatients !== before.availablePatients
+        || current.appointments !== before.appointments || current.treatmentLedger !== before.treatmentLedger) {
+        throw new Error('La información cambió durante la actualización. Antes de repetir una acción, verificá si ya se realizó.')
+      }
+      const oldPatients = new Map(current.patients.map((patient) => [patient.id, patient]))
+      const nextPatients = sortPatientsByName(workspace.patients_json
+        .map((item) => normalizeRemotePatient(item, userId)).filter((item): item is PatientRecord => Boolean(item))
+        .map((patient) => {
+          const previous = oldPatients.get(patient.id)
+          if (!previous) return patient
+          if (JSON.stringify(previous) === JSON.stringify(patient)) return previous
+          if (patient.id === current.selectedPatientId && (current.patientFormUnlocked || current.dentalDirty)) {
+            throw new Error('La ficha abierta cambió en la nube. Copiá tu edición y actualizá la ficha antes de guardar para no sobrescribir cambios.')
+          }
+          return patient
+        }))
+      const selected = current.patients.find((patient) => patient.id === current.selectedPatientId)
+      if (selected && (current.patientFormUnlocked || current.dentalDirty) && !nextPatients.some((patient) => patient.id === selected.id)) {
+        throw new Error('La ficha abierta ya no está disponible en la nube. Copiá tu edición y actualizá antes de guardar.')
+      }
+      const nextAppointments = linkAppointmentsToPatients(workspace.appointments_json
+        .map((item) => normalizeAppointmentRecord(item as AppointmentRecord))
+        .filter((appointment) => appointment.scheduledDate && appointment.scheduledTime)
+        .sort((left, right) => appointmentSortKey(left).localeCompare(appointmentSortKey(right))), nextPatients)
+      const nextLedger = workspace.treatment_ledger_json.map(normalizeTreatmentLedgerEntry)
+        .filter((entry): entry is TreatmentLedgerEntry => Boolean(entry))
+      const archives = readPatientArchives(result.archivedPatients)
+      clearArchivedPatientCaches(userId, archives)
+      setArchivedPatients(archives)
+      setPatients(nextPatients)
+      setAvailablePatients(nextPatients)
+      if (!appointmentModalOpenRef.current) setAppointments(nextAppointments)
+      setTreatmentLedger(nextLedger)
+      localStorage.setItem(patientIndexStorageKey(userId), JSON.stringify(nextPatients.map((patient) => patient.id)))
+      for (const patient of nextPatients) localStorage.setItem(patientGlobalStorageKey(patient.id), JSON.stringify(patient))
+      if (!appointmentModalOpenRef.current) localStorage.setItem(appointmentsStorageKey(userId), JSON.stringify(nextAppointments))
+      localStorage.setItem(treatmentLedgerStorageKey(userId), JSON.stringify(nextLedger))
+    } catch (error) {
+      if (sameSession()) {
+        console.error('No se pudo actualizar el consultorio después de consultar a Sofía:', error)
+        setAppError(error instanceof Error ? error.message : 'No se pudo actualizar el consultorio después de consultar a Sofía.')
+      }
+    }
   }
 
   async function handleSofiaReportDownload(): Promise<void> {
@@ -17676,7 +17763,7 @@ ${clinicalAttachment?.text ? `Archivo ${clinicalAttachment.name}:\n${clinicalAtt
         />
       ) : null}
       {sofiaOpen ? (
-        <div className="drhappy-modal-overlay" onClick={() => setSofiaOpen(false)}>
+        <div className="drhappy-modal-overlay sofia-modal-overlay" onClick={() => setSofiaOpen(false)}>
           <div className="drhappy-modal-card sofia-modal-card" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="sofia-title">
             <div className="drhappy-modal-header">
               <div>
@@ -17692,8 +17779,8 @@ ${clinicalAttachment?.text ? `Archivo ${clinicalAttachment.name}:\n${clinicalAtt
               <button type="button" className="drhappy-modal-close-btn" onClick={() => setSofiaOpen(false)} aria-label="Cerrar Sofía">✕</button>
             </div>
             <p className="sofia-intro">Consultá agenda, historias y estudios compartidos. Para leer un archivo se envía al servicio de IA: PDF o imágenes hasta 8 MB, hasta 3 por pregunta. Cada pregunta usa una consulta de Sofía.</p>
-            {selectedPatient ? <small>Ficha seleccionada: {selectedPatient.apellido}, {selectedPatient.nombre}. Podés consultar por este paciente o indicar otro nombre o DNI.</small> : null}
-            <div className="sofia-messages" aria-live="polite">
+            {selectedPatient ? <small className="sofia-selected-patient">Ficha seleccionada: {selectedPatient.apellido}, {selectedPatient.nombre}. Podés consultar por este paciente o indicar otro nombre o DNI.</small> : null}
+            <div className="sofia-messages" aria-live="polite" ref={sofiaMessagesRef}>
               {sofiaMessages.map((message, index) => {
                 const messageText = typeof message.content === 'string'
                   ? message.content
