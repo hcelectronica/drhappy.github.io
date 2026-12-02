@@ -105,6 +105,8 @@ import { disconnectMercadoPago, getMercadoPagoConnectionStatus, startMercadoPago
 import { communityRequest } from './communityService'
 import { loadProfessionals, loadOwnProfessional, updateOwnProfessionalProfile } from './professionalsService'
 import type { AssistantContentBlock, AssistantMessage, AssistantPendingConfirmation } from './aiAssistantService'
+import { downloadSofiaReport, reportDescription } from './sofiaReports'
+import type { SofiaReportSpec } from './sofiaReports'
 import { SofiaAvatar } from './SofiaAvatar'
 import claudeAnthropicLogo from './assets/claude.jpg'
 import mercadoPagoLogo from './assets/mercadopago.png'
@@ -2931,9 +2933,19 @@ function App() {
   const [sofiaDictating, setSofiaDictating] = useState(false)
   const sofiaRecognitionRef = useRef<BrowserSpeechRecognition | null>(null)
   const [sofiaPendingConfirmation, setSofiaPendingConfirmation] = useState<AssistantPendingConfirmation | null>(null)
-  const [sofiaMessages, setSofiaMessages] = useState<AssistantMessage[]>([
-    { role: 'assistant', content: 'Hola. Soy Sofía, tu secretaria clínica. Puedo consultar tus pacientes, su historia y los estudios, la presión o la glucosa que te hayan compartido. Indicame nombre o DNI y qué necesitás revisar. Los borradores clínicos los revisás y guardás vos.' },
-  ])
+  const [sofiaReport, setSofiaReport] = useState<{ ownerId: string; spec: SofiaReportSpec } | null>(null)
+  const [sofiaReportBusy, setSofiaReportBusy] = useState(false)
+  const [sofiaMessages, setSofiaMessages] = useState<AssistantMessage[]>([])
+
+  useEffect(() => {
+    setSofiaMessages([{ role: 'assistant', content: 'Hola. Soy Sofía, tu secretaria clínica. Puedo consultar tus pacientes, su historia y los estudios, la presión o la glucosa que te hayan compartido. Indicame nombre o DNI y qué necesitás revisar. Los borradores clínicos los revisás y guardás vos.' }])
+    setSofiaDraft('')
+    setSofiaAttachment(null)
+    setSofiaPendingConfirmation(null)
+    setSofiaReport(null)
+    setSofiaBusy(false)
+    setSofiaReportBusy(false)
+  }, [activeUserId])
 
   function stopSofiaDictation(): void {
     sofiaRecognitionRef.current?.stop()
@@ -2988,6 +3000,10 @@ function App() {
   async function handleAskSofia(): Promise<void> {
     const question = sofiaDraft.trim()
     if (!question || sofiaBusy) return
+    const reportOwner = activeUserId
+    const generation = sessionGenerationRef.current
+    const token = sessionStorage.getItem(SESSION_TOKEN_KEY)
+    setSofiaReport(null)
     const userContent: AssistantMessage['content'] = sofiaAttachment
       ? [{ type: 'text', text: question }, sofiaAttachment.block]
       : question
@@ -3005,15 +3021,32 @@ function App() {
         selectedPatient ? `Ficha seleccionada en esta pregunta (si se refiere a "este paciente"): ${JSON.stringify({ patientId: selectedPatient.id, nombre: selectedPatient.nombre, apellido: selectedPatient.apellido })}. Si nombra a otro paciente, buscá ese paciente; no uses esta ficha.` : 'No hay ficha seleccionada: pedí nombre o DNI si falta.',
       ].join('\n'),
     })
+    if (generation !== sessionGenerationRef.current || localStorage.getItem(SESSION_USER_KEY) !== reportOwner
+      || sessionStorage.getItem(SESSION_TOKEN_KEY) !== token) return
     setSofiaMessages((current) => [...current, {
       role: 'assistant',
       content: result.success ? result.reply || 'No recibí una respuesta.' : (result.message || 'No pude responder en este momento.'),
     }])
     setSofiaPendingConfirmation(result.success ? result.pendingConfirmation || null : null)
+    if (result.success && result.report && reportOwner) setSofiaReport({ ownerId: reportOwner, spec: result.report })
     if (result.success && activeUser && !result.readOnly) {
       void loadWorkspaceForUser(activeUser)
     }
+
     setSofiaBusy(false)
+  }
+
+  async function handleSofiaReportDownload(): Promise<void> {
+    if (!sofiaReport || sofiaReportBusy || sofiaReport.ownerId !== activeUserId) return
+    const generation = sessionGenerationRef.current
+    const owner = sofiaReport.ownerId
+    const token = sessionStorage.getItem(SESSION_TOKEN_KEY)
+    const canDownload = () => generation === sessionGenerationRef.current && localStorage.getItem(SESSION_USER_KEY) === owner
+      && sessionStorage.getItem(SESSION_TOKEN_KEY) === token
+    setSofiaReportBusy(true)
+    try { await downloadSofiaReport(sofiaReport.spec, canDownload) }
+    catch (error) { if (canDownload()) setAppNotice(error instanceof Error ? error.message : 'No se pudo descargar el informe.') }
+    finally { if (canDownload()) setSofiaReportBusy(false) }
   }
 
   async function handleConfirmSofiaAction(): Promise<void> {
@@ -17677,6 +17710,12 @@ ${clinicalAttachment?.text ? `Archivo ${clinicalAttachment.name}:\n${clinicalAtt
                 )
               })}
               {sofiaBusy ? <div className="sofia-message assistant"><span>Sofía</span><p>Estoy pensando...</p></div> : null}
+              {sofiaReport && sofiaReport.ownerId === activeUserId ? <div className="sofia-confirmation-card">
+                <strong>Excel solicitado</strong>
+                <p>{reportDescription(sofiaReport.spec)}</p>
+                <small>El archivo contiene información privada y se guarda en tu dispositivo.</small>
+                <button type="button" disabled={sofiaReportBusy} onClick={() => void handleSofiaReportDownload()}>{sofiaReportBusy ? 'Preparando Excel…' : 'Descargar Excel'}</button>
+              </div> : null}
               {sofiaPendingConfirmation ? (
                 <div className="sofia-confirmation-card" role="group" aria-label="Confirmación de acción">
                   <strong>{sofiaPendingConfirmation.action === 'cancelar_turno' ? 'Confirmar cancelación' : sofiaPendingConfirmation.action === 'enviar_notificacion_paciente' ? 'Confirmar envío' : 'Confirmar agendamiento'}</strong>

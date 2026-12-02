@@ -2,6 +2,7 @@ import { corsHeaders } from '../_shared/cors.ts'
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { resolveProfessionalId } from '../_shared/professionalSession.ts'
+import { loadSofiaReport, parseSofiaReportSpec } from '../_shared/sofiaReports.ts'
 
 function jsonResponse(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -32,6 +33,18 @@ Deno.serve(async (request) => {
 
   let body: Record<string, unknown>
   try { body = await request.json() } catch { return jsonResponse(400, { success: false, message: 'Cuerpo JSON inválido.' }) }
+  if (body.action === 'sofia-report') {
+    let spec
+    try { spec = parseSofiaReportSpec(body.report) }
+    catch (error) { return jsonResponse(400, { success: false, message: error instanceof Error ? error.message : 'Informe inválido.' }) }
+    try {
+      return new Response(JSON.stringify({ success: true, report: await loadSofiaReport(admin, professionalId, spec) }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+    } catch (error) {
+      console.error('[workspace-data] No se pudo generar el informe de Sofía', { message: error instanceof Error ? error.message : 'Error desconocido' })
+      return jsonResponse(500, { success: false, message: error instanceof Error ? error.message : 'No se pudo generar el informe.' })
+    }
+  }
   if (body.action === 'heartbeat') {
     const minutes = typeof body.minutes === 'number' && body.minutes > 0 && body.minutes <= 60 ? Math.round(body.minutes) : 1
     const consultations = typeof body.consultations === 'number' ? Math.max(0, Math.round(body.consultations)) : 0

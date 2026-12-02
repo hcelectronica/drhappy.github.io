@@ -8,6 +8,8 @@ const helper = (await readFile(new URL('../supabase/functions/_shared/sofiaShare
   .replace(/^import .*$/gm, '').replace(/^export /gm, '')
 const chatHelper = (await readFile(new URL('../supabase/functions/_shared/sofiaSharedChat.ts', import.meta.url), 'utf8'))
   .replace(/^import .*$/gm, '').replace(/^export /gm, '')
+const reportHelper = (await readFile(new URL('../supabase/functions/_shared/sofiaReports.ts', import.meta.url), 'utf8'))
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '')
 const endpoint = (await readFile(new URL('../supabase/functions/ai-assistant/index.ts', import.meta.url), 'utf8')).replace(/^import .*$/gm, '')
 const shareId = '11111111-1111-4111-8111-111111111111', documentId = '22222222-2222-4222-8222-222222222222'
 const accountId = '33333333-3333-4333-8333-333333333333'
@@ -88,7 +90,7 @@ function fixture() {
         stop_reason: state.truncated ? 'max_tokens' : 'end_turn', usage: { input_tokens: 13, output_tokens: 9 } }), { status: state.providerFail ? 502 : 200 })
     },
   })
-  vm.runInContext(ts.transpile(`${helper}\n${chatHelper}\n${endpoint}`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }),context)
+  vm.runInContext(ts.transpile(`${helper}\n${chatHelper}\n${reportHelper}\n${endpoint}`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }),context)
   async function call(fields={}) {
     const response = await handler(new Request('https://fixture.invalid',{method:'POST',
       body: JSON.stringify({ action:'chat', mode:'shared-study-review', sharedStudy:selection, ...fields })}))
@@ -151,6 +153,18 @@ test('patient count includes no archived patients and requires an authenticated 
   const r=await h.call({ ...chatFields, professionalId:'doctor-one', messages:[{role:'user',content:'Cuántos pacientes tengo?'}] })
   assert.equal(r.status,401)
   assert.equal(h.state.providers,0)
+})
+test('report preparation returns only a descriptor and blocks other tools in its batch',async()=>{
+  const h=fixture()
+  h.state.chatPlan = [[toolCall('buscar_pacientes',{query:'Maria'}), toolCall('agendar_turno',{}), toolCall('preparar_excel',{type:'padron'})]]
+  const result=await h.call({...chatFields, messages:[{role:'user',content:'Dame un Excel con mi padrón'}]})
+  assert.equal(result.status,200)
+  assert.deepEqual(result.body.report,{type:'padron',includeArchived:false})
+  assert.equal(result.body.readOnly,true)
+  assert.equal(h.sent.length,1)
+  assert.ok(!JSON.stringify(h.sent).includes('chart-one'))
+  assert.ok(!h.queries.some(q=>q.table==='user_workspaces'))
+  assert.ok(!h.writes.some(w=>w.table==='user_workspaces'))
 })
 test('general chat lists then reads a shared PDF in isolation, keeps provenance and charges one consultation',async()=>{
   const h=fixture()
@@ -298,6 +312,8 @@ test('chat sends selected-patient context and avoids workspace reloads that woul
     const context=vm.createContext({
       sofiaDraft:'Leé los estudios de este paciente',sofiaBusy:false,sofiaAttachment:null,sofiaMessages:[],
       profile:{fullName:'Profesional ficticio'},activeUser:{id:'doctor-one'},
+      activeUserId:'doctor-one', sessionGenerationRef:{current:1}, SESSION_USER_KEY:'user', SESSION_TOKEN_KEY:'token',
+      localStorage:{getItem:()=> 'doctor-one'},sessionStorage:{getItem:()=>null},setSofiaReport:()=>{},
       selectedPatient:{id:'chart-one',nombre:'María',apellido:'López'},
       setSofiaMessages:()=>{},setSofiaDraft:()=>{},setSofiaAttachment:()=>{},setSofiaBusy:()=>{},setSofiaPendingConfirmation:()=>{},
       askSofia:async params=>{request=params;return {success:true,reply:'Borrador',readOnly}},

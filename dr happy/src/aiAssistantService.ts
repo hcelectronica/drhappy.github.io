@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient'
+import type { SofiaReportSpec } from './sofiaReports'
 
 export interface AssistantMessage {
   role: 'user' | 'assistant'
@@ -22,6 +23,7 @@ interface AssistantResult {
   truncated?: boolean
   readOnly?: boolean
   pendingConfirmation?: AssistantPendingConfirmation
+  report?: SofiaReportSpec
   sharedStudy?: { documentId: string; title: string; studyDate: string | null }
 }
 

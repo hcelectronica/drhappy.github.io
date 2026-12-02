@@ -22,7 +22,7 @@ async function handler(options = {}) {
   const admin = {
     from(table) {
       const query = {
-        select() { return query }, eq() { return query }, neq() { return query }, maybeSingle() { return query },
+        select() { return query }, update() { return query }, eq() { return query }, neq() { return query }, maybeSingle() { return query },
         then(resolve, reject) {
           const data = table === 'professionals' ? { specialty: options.nonDentist ? 'Clinica' : 'Odontologia' }
             : table === 'dental_patient_archives' ? [archive]
